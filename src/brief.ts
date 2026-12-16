@@ -185,7 +185,8 @@ export function checkLog(file: string): LogCheck {
 	} catch {
 		return { log: "missing", detail: file };
 	}
-	const scaffoldOnly = /_pending_/g.test(text) && !text.replace(/_pending_/g, "").trim().split("\n").some((line) => line.replace(/^[-*#\s>]*/, "").length > 120);
+	// Only section bodies are worker input. The generated header includes the full run path.
+	let hasEntry = false;
 	const missing: string[] = [];
 	let filled = 0;
 	for (const heading of LOG_HEADINGS) {
@@ -195,9 +196,10 @@ export function checkLog(file: string): LogCheck {
 			continue;
 		}
 		const meaningful = content.replace(/\s+/g, " ").trim();
+		if (meaningful.replace(PLACEHOLDER, "").trim()) hasEntry = true;
 		if (meaningful.length >= 40 && !PLACEHOLDER.test(meaningful) && !/^[:\s]*$/.test(meaningful)) filled++;
 	}
-	if (text.trim().length < 60 || scaffoldOnly) return { log: "empty", detail: "log has no entries beyond the scaffold" };
+	if (!hasEntry && (missing.length === 0 || !text.trim())) return { log: "empty", detail: "log has no entries beyond the scaffold" };
 	if (missing.length > 0) return { log: "unfilled", detail: `missing headings: ${missing.join(", ")}` };
 	if (filled < 3) return { log: "unfilled", detail: `only ${filled}/${LOG_HEADINGS.length} headings have content` };
 	return { log: "ok" };
