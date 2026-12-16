@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-node -e 'const [a,b]=process.versions.node.split(".").map(Number); if (a<22||(a===22&&b<18)) { console.error(`node ${process.version} is too old; need >=22.18`); process.exit(1); }'
+node -e 'const [a,b]=process.versions.node.split(".").map(Number); if (a<22||(a===22&&b<19)) { console.error(`node ${process.version} is too old; need >=22.19`); process.exit(1); }'
 command -v tmux >/dev/null || echo "setup: tmux not found; the tmux tests will skip" >&2
 
 npm ci --no-audit --no-fund --silent
