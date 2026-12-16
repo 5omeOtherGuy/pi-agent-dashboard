@@ -1,162 +1,134 @@
-Archived 2026-11-20: this repository is retired. Source, branches, tags and existing releases are retained for reference.
-
 # pi-agent-dashboard
 
-Personal project: a dashboard and supervisor for long-lived Pi worker agents, driven from any Pi session or tmux.
+Run Pi coding agents in the background and monitor or steer them from another Pi session, a terminal or tmux.
 
-Status: archived. Retained for reference; no further development is planned.
+**Status: prototype.** Install from a checkout. The CLI and extension interfaces may change.
 
 [![gate](https://github.com/5omeOtherGuy/pi-agent-dashboard/actions/workflows/gate.yml/badge.svg)](https://github.com/5omeOtherGuy/pi-agent-dashboard/actions/workflows/gate.yml)
-[![licence: MIT](https://img.shields.io/badge/licence-MIT-blue.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-`pi-agent-dashboard` runs Pi workers as detached, long-lived processes and lets a human watch
-and steer them from any Pi session or from tmux. It has two parts: `pi-orch`, a CLI that
-supervises one worker per process, and `/agents`, a Pi extension that reads the same state
-directory. The supervisor owns the worker's `pi` process, its deadline and a control socket, so a
-worker outlives the session that started it.
+Start a worker with `pi-orch run --detach` and close the terminal. A supervisor keeps the
+worker running, enforces its deadline and records the result. Open `/agents` in another
+Pi session or run `pi-orch dash` to see which workers need attention.
 
-## Requirements
+## Terminal demo
 
-- Node.js >= 22.18; the CLI executes the TypeScript sources directly, with no build step
-- the `pi` CLI on `PATH`; last verified with Pi 1.3.0 on 2026-10-17 (the extension loads and `pi-orch check` passes)
-- `tmux` 3.2 or newer, optional; tmux is the intended way to watch workers
-- `git`, used for the workspace revision and diffstat in acceptance evidence
+Two simulated workers are running on the same machine. One has paused for a decision.
+You can answer it without interrupting the other.
+
+```text
+Agents  2 active · 2 tracked
+──────────────────────────────────────────────────────────────────────────────────
+ ◍ w_parser  muse-free          high   awaiting-input       1s  parser
+ ● w_readme  glm-high           high   running              0s  docs
+
+ ◍ w_parser awaiting input: Ask me to choose a fixture before running the tests.
+```
+
+```console
+$ pi-orch answer w_parser alpha
+{"ok":true,"id":"w_parser","data":{"delivered":true}}
+$ pi-orch tail w_parser
+• waiting for input: Pick one
+│ chose:alpha
+```
+
+### Try a race for the last slot
+
+With Node.js 22.19 or newer and Git, you can run this example without a Pi account,
+API key or model call.
+
+```sh
+git clone https://github.com/5omeOtherGuy/pi-agent-dashboard.git
+cd pi-agent-dashboard
+node --test --test-name-pattern="two simultaneous CLI launches" test/admission.test.ts
+```
+
+The [test](test/admission.test.ts) launches two real CLI processes with a single slot
+and a [stand-in for Pi](test/fake-pi.mjs). Each supervisor checks capacity and reserves
+its slot under the same lock. The test verifies that exactly one worker starts, the
+other reports why it was refused, and stopping the winner frees the slot.
 
 ## Install
 
-Install from a checkout; the package is not published to npm yet. Two steps, run in the checkout:
+For real runs, use a Unix-like system with Pi 1.x on your path and a configured
+provider. The project tests against Pi 1.10.0. tmux 3.2 or newer is optional.
 
-```bash
-pi install "$PWD"    # registers the /agents extension and the orch_* tools with Pi
-npm link             # puts the pi-orch command on PATH
-```
+From the checkout above, install the dependencies, link the CLI and register the extension.
 
-`pi install` only registers the Pi extension; it does not put `pi-orch` on `PATH`. `npm link`
-links `bin/pi-orch.mjs` into npm's global bin directory, which a standard Node install puts on
-`PATH`. A symlink into any other directory on `PATH` works the same way:
-
-```bash
-ln -s "$PWD/bin/pi-orch.mjs" ~/.local/bin/pi-orch
-```
-
-The bare `pi-orch` commands in this README's tables and in [docs/](docs/) assume this step; without
-it, run `node bin/pi-orch.mjs` from the checkout instead.
-
-## Quickstart
-
-Commands below run `bin/pi-orch.mjs` from the checkout, so they work before the `PATH` step;
-once `pi-orch` is linked, `pi-orch doctor` and `node bin/pi-orch.mjs doctor` are the same.
-
-1. Install the package and link the CLI.
-```bash
-cd /path/to/pi-agent-dashboard
-pi install "$PWD"
+```sh
+npm ci
 npm link
+pi install "$PWD"
+pi-orch doctor
 ```
 
-2. Print the toolchain, state directory and roster discovery result.
-```bash
-node bin/pi-orch.mjs doctor
+You can skip `npm link` and use `node bin/pi-orch.mjs` in place of `pi-orch`.
+The CLI and extension share a [state directory](docs/architecture.md#state-directory)
+on the same machine.
+
+## Start a worker
+
+Choose a provider and model available in your Pi setup. Replace the two values in
+angle brackets below. This example creates a fresh directory for the profile and run
+artifacts and uses the checkout as the workspace.
+
+```sh
+demo=$(mktemp -d)
+export PI_ORCH_PROFILES="$demo/profiles.json"
+cat > "$PI_ORCH_PROFILES" <<'JSON'
+{
+  "profiles": {
+    "demo": {
+      "provider": "<provider-id>",
+      "model": "<model-id>",
+      "thinking": "high",
+      "allowed_thinking": ["high"]
+    }
+  }
+}
+JSON
+pi-orch profiles
+pi-orch check demo --cwd "$PWD" --run-dir "$demo/check"
 ```
 
-3. Create a roster and point `config.json` at it; replace `provider` and `model` with values your Pi setup can run.
-```bash
-state=${PI_ORCH_STATE_DIR:-$HOME/.pi/agent/subagent-dashboard}
-mkdir -p "$state"
-printf '%s\n' '{ "profiles": { "demo": { "provider": "<provider-id>", "model": "<model-id>", "thinking": "high", "allowed_thinking": ["high"] } } }' > "$state/profiles.json"
-printf '{"profilesPath":"%s/profiles.json"}\n' "$state" > "$state/config.json"
-node bin/pi-orch.mjs profiles
+`check` verifies the selection without inference. Once it reports `ready`, start a
+model run. Each run needs a fresh `--run-dir`.
+
+```sh
+pi-orch run demo --cwd "$PWD" --run-dir "$demo/run" --detach --input park \
+  --prompt "Read the README and list the steps needed to run the tests."
+pi-orch dash --watch
 ```
 
-4. Verify the profile without inference. `check` needs an existing workspace; `run` creates one.
-```bash
-mkdir -p /tmp/pi-orch-demo/work
-node bin/pi-orch.mjs check demo --cwd /tmp/pi-orch-demo/work --run-dir /tmp/pi-orch-demo/probe-01
-```
+Press Ctrl+C to leave the dashboard. The worker continues independently.
+Use the ID printed by `run` in another terminal, or select the worker in `/agents`.
 
-5. Start a worker detached and watch it. `run` prints the worker id; substitute it below.
-```bash
-node bin/pi-orch.mjs run demo --cwd /tmp/pi-orch-demo/work --run-dir /tmp/pi-orch-demo/run-01 --prompt "List the files in this directory and describe what they contain." --detach
-node bin/pi-orch.mjs list
-node bin/pi-orch.mjs watch w_1a2b3c4d --follow    # id printed by run
-```
+| Task | Terminal | Pi dashboard |
+| --- | --- | --- |
+| Inspect progress | `pi-orch watch <id> --follow` | Enter, then `t` for the transcript |
+| Redirect the current task | `pi-orch steer <id> "Focus on the CLI tests"` | `s` |
+| Answer a question | `pi-orch answer <id> <value>` | `y` |
+| Stop the worker | `pi-orch stop <id>` | `x` |
 
-6. Install the tmux integration and open the dashboard from Pi.
-```bash
-node bin/pi-orch.mjs tmux-setup    # append to ~/.tmux.conf, then reload tmux
-pi                                 # then type: /agents
-```
-
-## Commands
-
-Exit code 0 is `ready` or `completed`, 1 is `failed`, `timeout` or `stopped`, 2 is a usage error.
-
-| Command | What it does |
-|---|---|
-| `run <profile> --cwd DIR --run-dir DIR --prompt-file FILE` | Start one worker in a fresh run directory. |
-| `check <profile> --cwd DIR --run-dir DIR` | Verify provider, model and thinking level against Pi, with no inference. |
-| `list [--json] [--all]` / `status [<id>]` | Workers as one line each, or one full record; finished workers are hidden after 15 minutes idle unless `--all`. |
-| `steer` / `follow-up` / `answer <id> …` | Queue a message for after the current tool calls, queue one for after the agent settles, or reply to a worker parked in `awaiting-input` (`--cancel` cancels). |
-| `stop <id>` | Stop the worker and its process group; `abort` cancels the current run; `--close` closes its tmux window. |
-| `tail <id> [--lines N]` | Formatted transcript, or raw `events.jsonl` lines with `logs`; last 40 by default. |
-| `watch <id> [--follow]` | Live transcript; read-only, safe while the worker runs. |
-| `dash [--watch]` / `statusline` | Standalone board for any terminal or tmux popup, or one status line for tmux `status-left` or `status-right`. |
-| `windows [--json]` | tmux windows that carry a worker id, plus `focus <id>` and `pane <id>` to select or watch one. |
-| `tmux-setup` | Print the tmux configuration: statusline, popup dashboard, bindings. |
-| `profiles [--json]` / `doctor` | Show the roster `run` will accept, or print node, state directory, CLI pointer, profiles path, active workers and tmux. |
-| `rm <id>` / `clean [--older-than SECONDS]` | Forget one finished record, or remove finished and abandoned ones by age; deletes the record and socket only, keeping run directories, logs and session files. |
-
-## Pi extension
-
-`pi install` registers the extension. It reads the same state directory as the CLI, so a worker
-started by any session appears in every session.
-
-| Tool | Use |
-|---|---|
-| `orch_spawn` | Start a supervised worker from a brief; wait for it, or detach. |
-| `orch_status` | List workers, or read one record, transcript, steering audit trail or acceptance packet. |
-| `orch_steer` | Send `steer`, `follow_up`, `abort`, `stop` or `answer` to a worker by id. |
-| `orch_result` | Read a worker's final record, acceptance packet, transcript or engineering log. |
-| `orch_profiles` | Show profile names, provider/model, allowed thinking levels and card paths. |
-
-`/agents` opens the cross-session overlay. `/agents <id>` starts on one worker, `/agents text`
-prints the list for non-TUI hosts, and `/agents clean` removes finished records older than an
-hour. The shortcut defaults to `ctrl+alt+a` (config key `shortcut`), and a one-line widget above
-the editor shows the active count and the lead worker's activity.
-
-Keys: `↑`/`↓` select, `enter`/`←` detail or back, `s` steer, `f` follow-up, `y` answer, `a` abort,
-`x` stop, `o` open session, `g` window, `w` watch pane, `t` transcript or brief, `c` clean, `d` forget, `r` refresh, `q` close.
-
-## How it works
-
-- `run` parses the brief and refuses to reuse a run directory.
-- It starts one detached supervisor, which starts `pi --mode rpc` with the profile's provider, model and thinking level.
-- The supervisor verifies that selection through `get_state` before inference and after the run settles.
-- It writes `<state>/workers/<id>.json` on every state change and heartbeats it every 5 seconds.
-- It listens on `<state>/workers/<id>.ctl.sock` for `status`, `steer`, `follow_up`, `abort`, `stop` and `answer`.
-- The deadline is wall-clock, 900 seconds by default, enforced during prompt transport and while waiting for input.
-- Dashboards read the state directory only; no process is attached to the session that started the worker.
-- `--detach` returns immediately, `--window` hosts the supervisor in a tmux window, and both publish the same record.
+The supervisor writes the final report to `$demo/run/result.json`. To reuse a roster
+across sessions, set `profilesPath` in [config.json](docs/config.md).
 
 ## Development
 
-```bash
-npm ci
-npm run gate                                  # everything CI runs: type check, tests, secret scan, pack check
-npm run check                                 # type check (tsc --noEmit)
-npm test                                      # all tests (node --test)
-node --test test/registry.test.ts             # one test file
-node --test --test-name-pattern="stale" test/control.test.ts    # matching tests only
+```sh
+npm test                        # run all tests
+node --test test/brief.test.ts  # check log handling with short and long paths
+npm run gate                    # type check, tests, secret scan and package dry run
 ```
 
-The tests drive the real CLI against `test/fake-pi.mjs`; they need no Pi install, credentials or
-network. The tmux tests use an isolated tmux server and skip when tmux is missing.
+The suite uses the fake Pi process. The tmux tests use an isolated server and skip
+when tmux is unavailable.
 
-## Docs
+[CLI and extension reference](docs/commands.md) · [Architecture](docs/architecture.md) ·
+[Configuration](docs/config.md) · [tmux](docs/tmux.md) ·
+[Troubleshooting](docs/troubleshooting.md) · [Changelog](CHANGELOG.md)
 
-[architecture](docs/architecture.md) · [tmux](docs/tmux.md) · [config](docs/config.md) ·
-[troubleshooting](docs/troubleshooting.md)
+## License
 
-## Licence
-
-MIT, see [LICENSE](LICENSE).
+[MIT](LICENSE)
